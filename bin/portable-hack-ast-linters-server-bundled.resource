@@ -3,7 +3,8 @@ namespace HTL\PhaLintersServer;
 /** portable-hack-ast-linters-server is MIT licensed, see /LICENSE. */
 
 use namespace HH\Lib\{Keyset, Str, Vec};
-use function glob;
+use namespace HTL\HH4Shim;
+use function glob, is_file;
 
 function all_files(
   string $project_root,
@@ -23,6 +24,7 @@ function all_files(
     |> Vec\flatten($$)
     |> Vec\flatten($$)
     |> Vec\map($$, $x ==> $x as string)
+    |> Vec\filter($$, $path ==> HH4Shim\to_mixed(is_file($path)) as bool)
     |> Keyset\sort($$);
 }
 
