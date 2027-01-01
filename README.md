@@ -97,10 +97,8 @@ environment variable set will not install anything.
 
 ### Developing
 
-Since the bundle can't depend on any unbundled code, for example `hhvm-autoload`,
-developing this package requires the ini setting `hhvm.autoload.enabled=true`.
-Downstream consumers don't need native autoloading, since the bundle includes
-all the dependencies in a single file.
+The source uses HHVM's native autoloading. Downstream consumers can run the
+bundle without native autoloading because it includes all its dependencies.
 
 Run `bin/build.hack` to regenerate the embedded launcher and standalone resource.
 
