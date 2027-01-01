@@ -2,7 +2,6 @@
 namespace HTL\PhaLintersServer;
 
 use namespace HH\Lib\{Keyset, Str, Vec};
-use namespace HTL\HH4Shim;
 use function glob, is_file;
 
 function all_files(
@@ -23,6 +22,6 @@ function all_files(
     |> Vec\flatten($$)
     |> Vec\flatten($$)
     |> Vec\map($$, $x ==> $x as string)
-    |> Vec\filter($$, $path ==> HH4Shim\to_mixed(is_file($path)) as bool)
+    |> Vec\filter($$, is_file<>)
     |> Keyset\sort($$);
 }
