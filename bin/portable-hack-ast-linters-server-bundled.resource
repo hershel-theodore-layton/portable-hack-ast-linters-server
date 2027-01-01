@@ -3,6 +3,7 @@ namespace HTL\PhaLintersServer;
 /** portable-hack-ast-linters-server is MIT licensed, see /LICENSE. */
 
 use namespace HH\Lib\{Keyset, Str, Vec};
+use namespace HTL\HH4Shim;
 use function glob, is_file;
 
 function all_files(
@@ -23,7 +24,7 @@ function all_files(
     |> Vec\flatten($$)
     |> Vec\flatten($$)
     |> Vec\map($$, $x ==> $x as string)
-    |> Vec\filter($$, is_file<>)
+    |> Vec\filter($$, $path ==> HH4Shim\to_mixed(is_file($path)) as bool)
     |> Keyset\sort($$);
 }
 
@@ -375,7 +376,7 @@ namespace HTL\PhaLintersServer;
 
 use namespace HH;
 use namespace HH\Lib\{C, IO, Str, Vec};
-use namespace HTL\Pha;
+use namespace HTL\{HH4Shim, Pha};
 use function dirname, file_exists;
 
 <<__EntryPoint>>
@@ -392,7 +393,7 @@ async function main_async()[defaults]: Awaitable<void> {
 
   $project_root = __DIR__;
   while (!file_exists($project_root.'/.hhconfig')) {
-    $parent = dirname($project_root);
+    $parent = HH4Shim\to_mixed(dirname($project_root)) as string;
     invariant($parent !== $project_root, 'Project root not found.');
     $project_root = $parent;
   }
@@ -461,17 +462,6 @@ async function main_async()[defaults]: Awaitable<void> {
       );
       exit(1);
   }
-}
-
-///// vendor/hershel-theodore-layton/hhvm-four-shim/src/classname_to_class.hack /////
-namespace HTL\HH4Shim;
-/** hhvm-four-shim is MIT licensed, see /LICENSE */
-
-use namespace HH;
-
-/** Resolves a classname to the class reference used for static calls. */
-function classname_to_class<T>(classname<T> $classname)[]: class<T> {
-  return HH\classname_to_class($classname);
 }
 
 ///// vendor/hershel-theodore-layton/hhvm-four-shim/src/hadva.hack /////
