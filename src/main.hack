@@ -3,7 +3,7 @@ namespace HTL\PhaLintersServer;
 
 use namespace HH;
 use namespace HH\Lib\{C, IO, Str, Vec};
-use namespace HTL\Pha;
+use namespace HTL\{HH4Shim, Pha};
 use function dirname, file_exists;
 
 <<__EntryPoint>>
@@ -20,7 +20,7 @@ async function main_async()[defaults]: Awaitable<void> {
 
   $project_root = __DIR__;
   while (!file_exists($project_root.'/.hhconfig')) {
-    $parent = dirname($project_root);
+    $parent = HH4Shim\to_mixed(dirname($project_root)) as string;
     invariant($parent !== $project_root, 'Project root not found.');
     $project_root = $parent;
   }

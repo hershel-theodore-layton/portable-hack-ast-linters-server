@@ -2,13 +2,13 @@
 /** portable-hack-ast-linters-server is MIT licensed, see /LICENSE. */
 namespace HTL\PhaLintersServer;
 
-use namespace HTL\HackCompiler;
+use namespace HTL\{HH4Shim, HackCompiler};
 use function chdir, chmod, dirname;
 
 <<__EntryPoint>>
 async function build_async()[defaults]: Awaitable<void> {
   chdir(__DIR__.'/..');
-  $root = dirname(__DIR__);
+  $root = HH4Shim\to_mixed(dirname(__DIR__)) as string;
   $resource = await HackCompiler\compile_roots_async(
     vec[$root.'/src', $root.'/vendor'],
     vec[
