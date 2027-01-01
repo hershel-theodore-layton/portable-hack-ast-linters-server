@@ -464,6 +464,17 @@ async function main_async()[defaults]: Awaitable<void> {
   }
 }
 
+///// vendor/hershel-theodore-layton/hhvm-four-shim/src/classname_to_class.hack /////
+namespace HTL\HH4Shim;
+/** hhvm-four-shim is MIT licensed, see /LICENSE */
+
+use namespace HH;
+
+/** Resolves a classname to the class reference used for static calls. */
+function classname_to_class<T>(classname<T> $classname)[]: class<T> {
+  return HH\classname_to_class($classname);
+}
+
 ///// vendor/hershel-theodore-layton/hhvm-four-shim/src/hadva.hack /////
 namespace HTL\HH4Shim;
 /** hhvm-four-shim is MIT licensed, see /LICENSE */
@@ -585,6 +596,31 @@ final class NameResolution {
   }
 }
 
+///// vendor/hershel-theodore-layton/portable-hack-ast-extras/src/PragmaExtractionDiagnostic.hack /////
+namespace HTL\Pha;
+/** portable-hack-ast-extras is MIT licensed, see /LICENSE. */
+
+/** An attribute argument that could not be extracted as a pragma. */
+final class PragmaExtractionDiagnostic {
+  public function __construct(
+    private Syntax $attribute,
+    private Node $argument,
+    private string $message,
+  )[] {}
+
+  public function getAttribute()[]: Syntax {
+    return $this->attribute;
+  }
+
+  public function getArgument()[]: Node {
+    return $this->argument;
+  }
+
+  public function getMessage()[]: string {
+    return $this->message;
+  }
+}
+
 ///// vendor/hershel-theodore-layton/portable-hack-ast-extras/src/PragmaMap.hack /////
 namespace HTL\Pha;
 /** portable-hack-ast-extras is MIT licensed, see /LICENSE. */
@@ -594,6 +630,7 @@ use namespace HH\Lib\Vec;
 final class PragmaMap {
   public function __construct(
     private vec<(Syntax, LineAndColumnNumbers, vec<string>)> $pragmas,
+    private vec<PragmaExtractionDiagnostic> $extraction_diagnostics = vec[],
   )[] {}
 
   /**
@@ -617,6 +654,12 @@ final class PragmaMap {
   public function getAllPragmas(
   )[]: vec<(Syntax, LineAndColumnNumbers, vec<string>)> {
     return $this->pragmas;
+  }
+
+  /** Unsupported attribute arguments, separate from successfully extracted vecs. */
+  public function getExtractionDiagnostics(
+  )[]: vec<PragmaExtractionDiagnostic> {
+    return $this->extraction_diagnostics;
   }
 }
 
@@ -991,7 +1034,7 @@ final class NameResolverV2 implements NameResolverInterface {
 
     if (
       $kind === UseKind::TYPE &&
-      $this->isBuiltinType($parent, $ancestors, $compressed_code)
+      $this->isBuiltinType($name, $parent, $ancestors, $compressed_code)
     ) {
       return tuple($compressed_code, NIL);
     }
@@ -1068,6 +1111,67 @@ final class NameResolverV2 implements NameResolverInterface {
     return $ancestors;
   }
 
+  private function isAttributeName(
+    Pha\Node $name,
+    vec<Pha\Syntax> $ancestors,
+  )[]: bool {
+    $parent = C\first($ancestors);
+    if ($parent is null) {
+      return false;
+    }
+    // Parenthesized attributes wrap their constructor type in a simple type.
+    $is_simple_type =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_SIMPLE_TYPE_SPECIFIER);
+    if ($is_simple_type($parent)) {
+      $get_type = Pha\create_member_accessor(
+        $this->script,
+        Pha\MEMBER_SIMPLE_TYPE_SPECIFIER,
+      );
+      if ($get_type($parent) !== $name) {
+        return false;
+      }
+      $name = $parent;
+      $ancestors = Vec\slice($ancestors, 1);
+      $parent = C\first($ancestors);
+      if ($parent is null) {
+        return false;
+      }
+    }
+    $is_attribute =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_ATTRIBUTE_SYNTAX);
+    if ($is_attribute($parent)) {
+      $get_name = Pha\create_member_accessor(
+        $this->script,
+        Pha\MEMBER_ATTRIBUTE_ATTRIBUTE_NAME,
+      );
+      return $get_name($parent) === $name;
+    }
+    $is_constructor =
+      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
+    if (!$is_constructor($parent)) {
+      return false;
+    }
+    $get_type = Pha\create_member_accessor(
+      $this->script,
+      Pha\MEMBER_CONSTRUCTOR_CALL_TYPE,
+    );
+    if ($get_type($parent) !== $name) {
+      return false;
+    }
+    $is_list = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_NODE_LIST,
+      Pha\KIND_LIST_ITEM,
+    );
+    $owner = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
+    $is_attribute_container = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
+      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
+    );
+    return $owner is nonnull && $is_attribute_container($owner);
+  }
+
   private function findTypeParameter(
     Pha\Node $name,
     vec<Pha\Syntax> $ancestors,
@@ -1095,24 +1199,7 @@ final class NameResolverV2 implements NameResolverInterface {
       return NIL;
     }
     // Attribute class names are symbols, even when a generic has that name.
-    $is_attribute = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_ATTRIBUTE_SYNTAX,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
-    $is_list = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_NODE_LIST,
-      Pha\KIND_LIST_ITEM,
-    );
-    $outer = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
-    if (
-      $is_attribute($parent) ||
-      $is_constructor($parent) && $outer is nonnull && $is_attribute($outer)
-    ) {
+    if ($this->isAttributeName($name, $ancestors)) {
       return NIL;
     }
     foreach ($ancestors as $ancestor) {
@@ -1333,21 +1420,7 @@ final class NameResolverV2 implements NameResolverInterface {
     if ($outer is nonnull && $is_contexts($outer)) {
       return Pha\ResolverNameKind::CONTEXT;
     }
-    $is_attribute =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_ATTRIBUTE_SYNTAX);
-    $is_attribute_container = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
-    if (
-      $is_attribute($parent) ||
-      $is_constructor($parent) &&
-        $outer is nonnull &&
-        $is_attribute_container($outer)
-    ) {
+    if ($this->isAttributeName($name, $ancestors)) {
       return Pha\ResolverNameKind::ATTRIBUTE;
     }
     $is_function_header = Pha\create_syntax_matcher(
@@ -1421,47 +1494,37 @@ final class NameResolverV2 implements NameResolverInterface {
   }
 
   private function isBuiltinType(
+    Pha\Node $node,
     Pha\Syntax $parent,
     vec<Pha\Syntax> $ancestors,
     string $name,
   )[]: bool {
-    if ($name === '_') {
+    // These built-in hints are name tokens rather than primitive keywords.
+    if (C\contains(keyset['_', 'nonnull', 'dynamic', 'nothing'], $name)) {
       return true;
     }
-    $is_attribute = Pha\create_syntax_matcher(
-      $this->script,
-      Pha\KIND_ATTRIBUTE_SYNTAX,
-      Pha\KIND_OLD_ATTRIBUTE_SPECIFICATION,
-      Pha\KIND_FILE_ATTRIBUTE_SPECIFICATION,
-    );
     // Only the attribute's class name gets the reserved attribute shortcut.
-    $is_constructor =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_CONSTRUCTOR_CALL);
+    if (
+      Str\starts_with($name, '__') && $this->isAttributeName($node, $ancestors)
+    ) {
+      return true;
+    }
     $is_list = Pha\create_syntax_matcher(
       $this->script,
       Pha\KIND_NODE_LIST,
       Pha\KIND_LIST_ITEM,
     );
-    $attribute_owner = Vec\slice($ancestors, 1)
-      |> C\find($$, $a ==> !$is_list($a));
-    if (
-      Str\starts_with($name, '__') &&
-      (
-        $is_attribute($parent) ||
-        $is_constructor($parent) &&
-          $attribute_owner is nonnull &&
-          $is_attribute($attribute_owner)
-      )
-    ) {
-      return true;
-    }
+    $outer = Vec\slice($ancestors, 1) |> C\find($$, $a ==> !$is_list($a));
     $is_contexts = Pha\create_syntax_matcher($this->script, Pha\KIND_CONTEXTS);
-    $is_simple_type =
-      Pha\create_syntax_matcher($this->script, Pha\KIND_SIMPLE_TYPE_SPECIFIER);
-    return $is_simple_type($parent) &&
+    $is_context_type = Pha\create_syntax_matcher(
+      $this->script,
+      Pha\KIND_SIMPLE_TYPE_SPECIFIER,
+      Pha\KIND_GENERIC_TYPE_SPECIFIER,
+    );
+    return $is_context_type($parent) &&
       C\contains(BUILTIN_CONTEXT_NAMES, $name) &&
-      $attribute_owner is nonnull &&
-      $is_contexts($attribute_owner);
+      $outer is nonnull &&
+      $is_contexts($outer);
   }
 
   private static function isBuiltinConst(string $const_name)[]: bool {
@@ -1475,6 +1538,7 @@ final class NameResolverV2 implements NameResolverInterface {
         '__TRAIT__',
         '__METHOD__',
         '__NAMESPACE__',
+        '__COMPILER_FRONTEND__',
         '__FUNCTION_CREDENTIAL__',
       ],
       $const_name,
@@ -2540,46 +2604,72 @@ function create_pragma_map(
   };
 
   $parse_attributes = () ==> {
-    $is_file_attribute =
-      create_syntax_matcher($script, KIND_FILE_ATTRIBUTE_SPECIFICATION);
-    $pragma_to_scope = $p ==> {
-      if (C\any(node_get_ancestors($script, $p), $is_file_attribute)) {
-        return node_get_line_and_column_numbers($script, SCRIPT_NODE);
+    $is_vec = create_syntax_matcher($script, KIND_VECTOR_INTRINSIC_EXPRESSION);
+    $pragmas = vec[];
+    $diagnostics = vec[];
+    foreach (
+      index_get_nodes_by_kind($syntax_index, KIND_CONSTRUCTOR_CALL) as $pragma
+    ) {
+      if (
+        node_get_code_compressed($script, $get_constructor_type($pragma)) !==
+          'Pragmas'
+      ) {
+        continue;
       }
-      return syntax_get_parent($script, $p)
-        |> syntax_get_parent($script, $$)
-        |> syntax_get_parent($script, $$)
-        |> syntax_get_parent($script, $$)
-        |> $get_scope($$);
-    };
-
-    $pragmas = index_get_nodes_by_kind($syntax_index, KIND_CONSTRUCTOR_CALL)
-      |> Vec\filter(
-        $$,
-        $c ==> $get_constructor_type($c)
-          |> node_get_code_compressed($script, $$) === 'Pragmas',
-      );
-
-    $effects = Vec\map(
-      $pragmas,
-      $p ==> $get_constructor_arguments($p)
-        |> list_get_items_of_children($script, $$)
-        |> Vec\map(
-          $$,
-          $vec ==>
-            as_syntax($vec) |> $get_vec_members($$) |> $parse_arguments($$),
-        ),
-    );
-
-    $out = vec[];
-    foreach ($pragmas as $i => $pragma) {
-      $scope = $pragma_to_scope($pragma);
-      foreach ($effects[$i] as $effect) {
-        $out[] = tuple($pragma, $scope, $effect);
+      // A constructor must be an immediate attribute-list item. Merely having
+      // an annotated declaration as an ancestor also matches ordinary `new`.
+      $item = syntax_get_parent($script, $pragma);
+      if (node_get_kind($script, $item) !== KIND_LIST_ITEM) {
+        continue;
+      }
+      $list = syntax_get_parent($script, $item);
+      if (node_get_kind($script, $list) !== KIND_NODE_LIST) {
+        continue;
+      }
+      $spec = syntax_get_parent($script, $list);
+      $kind = node_get_kind($script, $spec);
+      if ($kind === KIND_FILE_ATTRIBUTE_SPECIFICATION) {
+        $scope = $get_scope(SCRIPT_NODE);
+      } else if ($kind === KIND_OLD_ATTRIBUTE_SPECIFICATION) {
+        $declaration = syntax_get_parent($script, $spec);
+        if (
+          !C\contains(
+            keyset[
+              KIND_CLASSISH_DECLARATION,
+              KIND_ENUM_DECLARATION,
+              KIND_ENUM_CLASS_DECLARATION,
+              KIND_FUNCTION_DECLARATION,
+              KIND_METHODISH_DECLARATION,
+            ],
+            node_get_kind($script, $declaration),
+          )
+        ) {
+          continue;
+        }
+        $scope = $get_scope($declaration);
+      } else {
+        continue;
+      }
+      foreach (
+        list_get_items_of_children(
+          $script,
+          $get_constructor_arguments($pragma),
+        ) as $argument
+      ) {
+        if (!$is_vec($argument)) {
+          $diagnostics[] = new PragmaExtractionDiagnostic(
+            $pragma,
+            $argument,
+            'Expected a vec literal; constant expressions are not evaluated.',
+          );
+          continue;
+        }
+        $effect = $get_vec_members(as_syntax($argument))
+          |> $parse_arguments($$);
+        $pragmas[] = tuple($pragma, $scope, $effect);
       }
     }
-
-    return $out;
+    return tuple($pragmas, $diagnostics);
   };
 
   $parse_directives = () ==> {
@@ -2614,16 +2704,17 @@ function create_pragma_map(
   };
 
   $pragma_lines = vec[];
+  $diagnostics = vec[];
 
   if (Str\contains($source, 'use type HTL\\Pragma\\Pragmas;')) {
-    $pragma_lines = $parse_attributes();
+    list($pragma_lines, $diagnostics) = $parse_attributes();
   }
 
   if (Str\contains($source, 'use function HTL\\Pragma\\pragma;')) {
     $pragma_lines = Vec\concat($pragma_lines, $parse_directives());
   }
 
-  return new PragmaMap($pragma_lines);
+  return new PragmaMap($pragma_lines, $diagnostics);
 }
 
 ///// vendor/hershel-theodore-layton/portable-hack-ast-extras/src/create_pragma_map_v2.hack /////
@@ -2645,22 +2736,24 @@ function create_pragma_map_v2(
   $get_function_call_receiver =
     create_member_accessor($script, MEMBER_FUNCTION_CALL_RECEIVER);
 
-  return create_pragma_map($script, $syntax_index)->getAllPragmas()
-    |> Vec\filter(
-      $$,
-      $pragma ==> {
-        $node = $pragma[0];
-        $is_attribute = $is_constructor($node);
-        $name = $is_attribute
-          ? $get_constructor_type($node)
-            |> as_syntax($$)
-            |> $get_simple_type($$)
-          : $get_function_call_receiver($node);
-        return resolve_name($resolver, $script, $name) ===
-          ($is_attribute ? 'HTL\\Pragma\\Pragmas' : 'HTL\\Pragma\\pragma');
-      },
-    )
-    |> new PragmaMap($$);
+  $is_pragma = (Syntax $node) ==> {
+    $is_attribute = $is_constructor($node);
+    $name = $is_attribute
+      ? $get_constructor_type($node)
+        |> as_syntax($$)
+        |> $get_simple_type($$)
+      : $get_function_call_receiver($node);
+    return resolve_name($resolver, $script, $name) ===
+      ($is_attribute ? 'HTL\\Pragma\\Pragmas' : 'HTL\\Pragma\\pragma');
+  };
+  $map = create_pragma_map($script, $syntax_index);
+  return new PragmaMap(
+    Vec\filter($map->getAllPragmas(), $pragma ==> $is_pragma($pragma[0])),
+    Vec\filter(
+      $map->getExtractionDiagnostics(),
+      $diagnostic ==> $is_pragma($diagnostic->getAttribute()),
+    ),
+  );
 }
 
 ///// vendor/hershel-theodore-layton/portable-hack-ast-extras/src/public_types.hack /////
@@ -3913,10 +4006,18 @@ function license_header_linter(
     |> Pha\node_get_children($script, $$)
     |> C\findx($$, $n ==> !$is_markup_section($n));
 
-  return Pha\node_get_descendants($script, $first_thing)
+  $first_token = Support\get_first_token($script, $first_thing)
+    |> Pha\as_token($$);
+  $token_text = Pha\token_get_text_trivium($script, $first_token);
+  // Other comments may precede the license, but code may not.
+  $leading_trivia = Pha\node_get_children($script, $first_token)
+    |> Support\vec_take_while_inclusive($$, $n ==> $n !== $token_text);
+
+  return $leading_trivia
     |> C\any(
       $$,
       $n ==> Pha\is_trivium($n) &&
+        $n !== $token_text &&
         Str\contains(Pha\node_get_code($script, $n), $expected_license_header),
     )
       ? vec[]
@@ -4211,34 +4312,17 @@ function namespace_private_use_clause_linter(
 namespace HTL\PhaLinters;
 /** portable-hack-ast-linters is MIT licensed, see /LICENSE. */
 
-use namespace HH\Lib\Vec;
 use namespace HTL\Pha;
 
+/** Kept for existing configurations. Supported parsers no longer emit elseif. */
 function no_elseif_linter(
-  Pha\Script $script,
+  Pha\Script $_,
   Pha\SyntaxIndex $_,
-  Pha\TokenIndex $token_index,
+  Pha\TokenIndex $_,
   Pha\Resolver $_,
-  Pha\PragmaMap $pragma_map,
+  Pha\PragmaMap $_,
 )[]: vec<LintError> {
-  $linter = __FUNCTION__;
-
-  return Vec\map(
-    Pha\index_get_nodes_by_kind($token_index, Pha\KIND_ELSEIF),
-    $f ==> LintError::createWithPatches(
-      $script,
-      $pragma_map,
-      $f,
-      $linter,
-      'Use else if instead of elseif. '.
-      'This syntax will be removed in a future version of HHVM.',
-      Pha\patches($script, Pha\patch_node(
-        $f,
-        'else if',
-        shape('trivia' => Pha\RetainTrivia::BOTH),
-      )),
-    ),
-  );
+  return vec[];
 }
 
 ///// vendor/hershel-theodore-layton/portable-hack-ast-linters/src/linters/hhast_adapted/no_empty_statements_linter.hack /////
@@ -5273,13 +5357,21 @@ function unused_variable_linter(
               Pha\node_get_code($script, $get_binop_rhs($$)),
               shape('trivia' => Pha\RetainTrivia::LEADING),
             ))
-            : Pha\patches($script, Pha\patch_node(
-              $a['var'],
-              Pha\token_get_text($script, $a['var'])
-                |> Str\strip_prefix($$, '$')
-                |> '$_'.$$,
-              shape('trivia' => Pha\RetainTrivia::BOTH),
-            )),
+            : (
+                // Best effort: also decline matches in comments and strings.
+                Str\contains(
+                  Pha\node_get_code($script, Pha\SCRIPT_NODE),
+                  '$_'.Str\strip_prefix($a['var_name'], '$'),
+                )
+                  ? null
+                  : Pha\patches($script, Pha\patch_node(
+                    $a['var'],
+                    Pha\token_get_text($script, $a['var'])
+                      |> Str\strip_prefix($$, '$')
+                      |> '$_'.$$,
+                    shape('trivia' => Pha\RetainTrivia::BOTH),
+                  ))
+              ),
       ),
     );
 }
@@ -6541,13 +6633,23 @@ function group_use_statement_could_be_simplified_linter(
   $get_separator =
     Pha\create_member_accessor($script, Pha\MEMBER_LIST_SEPARATOR);
 
+  $get_clause_kind = Pha\create_member_accessor(
+    $script,
+    Pha\MEMBER_NAMESPACE_USE_CLAUSE_KIND,
+  );
+
   return Pha\index_get_nodes_by_kind(
     $syntax_index,
     Pha\KIND_NAMESPACE_GROUP_USE_DECLARATION,
   )
     |> Vec\filter($$, $use ==> {
       $clauses = Pha\list_get_items_of_children($script, $get_clauses($use));
-      return C\count($clauses) === 1;
+      if (C\count($clauses) !== 1) {
+        return false;
+      }
+      // Removing braces would leave a clause-level kind inside the name.
+      $clause = C\onlyx($clauses) |> Pha\as_syntax($$);
+      return Pha\is_missing($get_clause_kind($clause));
     })
     |> Vec\map($$, $use ==> {
       $clauses = $get_clauses($use);
@@ -8430,17 +8532,11 @@ const SyntaxKind KIND_NAME_EXPRESSION = 'name_expression';
 const SyntaxKind KIND_NODE_LIST = 'node_list';
 const SyntaxKind KIND_MISSING = 'missing';
 
-const TriviumKind KIND_DELIMITED_COMMENT = 'delimited_comment';
-const TriviumKind KIND_END_OF_LINE = 'end_of_line';
-const TriviumKind KIND_FALL_THROUGH_COMMENT = 'fall_through';
-const TriviumKind KIND_FIX_ME = 'fix_me';
-const TriviumKind KIND_IGNORE_ERROR = 'ignore_error';
-const TriviumKind KIND_SINGLE_LINE_COMMENT = 'single_line_comment';
+// Token text is a synthetic trivium in Pha.
 const TriviumKind KIND_TOKEN_TEXT = 'token_text';
-const TriviumKind KIND_WHITESPACE = 'whitespace';
 
 // #region GENERATED CODE DO NOT EDIT BY HAND!
-// This code was generated by bin/codegen_kind_constants.hack 817ea043fead078084eeca0cd0ab151c69a1006b 7770b7775daf4aa3c287d0ef0a0deadb77c2ed27
+// This code was generated by bin/codegen_kind_constants.hack 817ea043fead078084eeca0cd0ab151c69a1006b 7770b7775daf4aa3c287d0ef0a0deadb77c2ed27 65671a539158c68ab3997b497d837cf725262cc9
 
 const SyntaxKind KIND_ABSENT_FIELD_SPECIFIER = 'absent_field_specifier';
 const SyntaxKind KIND_ALIAS_DECLARATION = 'alias_declaration';
@@ -8587,6 +8683,7 @@ const SyntaxKind KIND_SAFE_MEMBER_SELECTION_EXPRESSION = 'safe_member_selection_
 const SyntaxKind KIND_SCOPE_RESOLUTION_EXPRESSION = 'scope_resolution_expression';
 const SyntaxKind KIND_SCRIPT = 'script';
 const SyntaxKind KIND_SHAPE_EXPRESSION = 'shape_expression';
+const SyntaxKind KIND_SHAPE_SPLAT_EXPRESSION = 'shape_splat_expression';
 const SyntaxKind KIND_SHAPE_SPLAT_SPECIFIER = 'shape_splat_specifier';
 const SyntaxKind KIND_SHAPE_TYPE_SPECIFIER = 'shape_type_specifier';
 const SyntaxKind KIND_SIMPLE_INITIALIZER = 'simple_initializer';
@@ -8869,6 +8966,16 @@ const TokenKind KIND_XHP_COMMENT = 'XHP_comment';
 const TokenKind KIND_XHP_ELEMENT_NAME = 'XHP_element_name';
 const TokenKind KIND_XHP_STRING_LITERAL = 'XHP_string_literal';
 const TokenKind KIND_YIELD = 'yield';
+
+const TriviumKind KIND_DELIMITED_COMMENT = 'delimited_comment';
+const TriviumKind KIND_END_OF_LINE = 'end_of_line';
+const TriviumKind KIND_EXTRA_TOKEN_ERROR = 'extra_token_error';
+const TriviumKind KIND_FALL_THROUGH_COMMENT = 'fall_through';
+const TriviumKind KIND_FIX_ME = 'fix_me';
+const TriviumKind KIND_IGNORE = 'ignore';
+const TriviumKind KIND_IGNORE_ERROR = 'ignore_error';
+const TriviumKind KIND_SINGLE_LINE_COMMENT = 'single_line_comment';
+const TriviumKind KIND_WHITESPACE = 'whitespace';
 // #endregion
 
 ///// vendor/hershel-theodore-layton/portable-hack-ast/src/LineAndColumnNumbers.hack /////
@@ -8963,7 +9070,7 @@ function member_get_syntax_kind(Member $member)[]: SyntaxKind {
 }
 
 // #region GENERATED CODE DO NOT EDIT BY HAND!
-// This code was generated by bin/codegen_kind_constants.hack 817ea043fead078084eeca0cd0ab151c69a1006b 7770b7775daf4aa3c287d0ef0a0deadb77c2ed27
+// This code was generated by bin/codegen_kind_constants.hack 817ea043fead078084eeca0cd0ab151c69a1006b 7770b7775daf4aa3c287d0ef0a0deadb77c2ed27 65671a539158c68ab3997b497d837cf725262cc9
 
 const Member MEMBER_ABSENT_FIELD_KEYWORD = tuple(KIND_ABSENT_FIELD_SPECIFIER, 'absent_field_keyword');
 const Member MEMBER_ABSENT_FIELD_NAME = tuple(KIND_ABSENT_FIELD_SPECIFIER, 'absent_field_name');
@@ -9587,6 +9694,8 @@ const Member MEMBER_SHAPE_EXPRESSION_KEYWORD = tuple(KIND_SHAPE_EXPRESSION, 'sha
 const Member MEMBER_SHAPE_EXPRESSION_LEFT_PAREN = tuple(KIND_SHAPE_EXPRESSION, 'shape_expression_left_paren');
 const Member MEMBER_SHAPE_EXPRESSION_RIGHT_PAREN = tuple(KIND_SHAPE_EXPRESSION, 'shape_expression_right_paren');
 const Member MEMBER_SHAPE_SPLAT_ELLIPSIS = tuple(KIND_SHAPE_SPLAT_SPECIFIER, 'shape_splat_ellipsis');
+const Member MEMBER_SHAPE_SPLAT_EXPRESSION = tuple(KIND_SHAPE_SPLAT_EXPRESSION, 'shape_splat_expression');
+const Member MEMBER_SHAPE_SPLAT_EXPRESSION_ELLIPSIS = tuple(KIND_SHAPE_SPLAT_EXPRESSION, 'shape_splat_ellipsis');
 const Member MEMBER_SHAPE_SPLAT_TYPE = tuple(KIND_SHAPE_SPLAT_SPECIFIER, 'shape_splat_type');
 const Member MEMBER_SHAPE_TYPE_ELLIPSIS = tuple(KIND_SHAPE_TYPE_SPECIFIER, 'shape_type_ellipsis');
 const Member MEMBER_SHAPE_TYPE_ELLIPSIS_TYPE = tuple(KIND_SHAPE_TYPE_SPECIFIER, 'shape_type_ellipsis_type');
@@ -9984,10 +10093,9 @@ final class InternedStringStorage<T as Kind> {
 namespace HTL\Pha\_Private;
 /** portable-hack-ast is MIT licensed, see /LICENSE. */
 
-use namespace HH\Lib\Str;
 use namespace HTL\Pha;
 use type Exception;
-use function gettype, sha1;
+use function serialize_pure, sha1;
 
 final class ParseContext {
   public function __construct(
@@ -10056,7 +10164,7 @@ final class ParseContext {
 
   // #region Materialization
   const string VERSION = 'VERSION';
-  const int VERSION_NUMBER = 3;
+  const int VERSION_NUMBER = 4;
   const string STRUCTS = 'STRUCTS';
   const string SYNTAX_KINDS = 'SYNTAX_KINDS';
   const string TOKEN_KINDS = 'TOKEN_KINDS';
@@ -10066,7 +10174,7 @@ final class ParseContext {
   <<__Memoize>>
   public function getMaterializationHash()[]: string {
     return $this->dematerialize()
-      |> static::toHashable($$)
+      |> serialize_pure($$)
       |> sha1($$, false) as string;
   }
 
@@ -10130,49 +10238,6 @@ final class ParseContext {
     }
   }
 
-  /**
-   * The encoding does not need to make sense, as long as it is not ambiguous.
-   * json_encode_pure wasn't available in 4.102, so something inline was done.
-   * Changing this breaks backwards compatibility with VERSION=2 serialization.
-   * This can be removed when VERSION=3 comes around.
-   *
-   * The encoding will look a little like json, but instead of quoting strings,
-   * they will be encoded as `s<length><bytes>`. This is not ambiguous with
-   * anything, since no json construct starts with an `s`.
-   */
-  private static function toHashable(mixed $mixed)[]: string {
-    if ($mixed is string) {
-      return 's'.Str\length($mixed).$mixed;
-    } else if ($mixed is int) {
-      return (string)$mixed;
-    } else if ($mixed is dict<_, _>) {
-      $out = '{';
-      foreach ($mixed as $k => $v) {
-        $out .= static::toHashable($k).':'.static::toHashable($v).',';
-      }
-      $out .= '}';
-
-      return $out;
-    } else if ($mixed is vec<_>) {
-      $out = '[';
-      foreach ($mixed as $v) {
-        $out .= static::toHashable($v).',';
-      }
-      $out .= ']';
-
-      return $out;
-    } else if ($mixed is AnyArray<_, _>) {
-      $out = '{?';
-      foreach ($mixed as $k => $v) {
-        $out .= static::toHashable($k).':'.static::toHashable($v).',';
-      }
-      $out .= '?}';
-
-      return $out;
-    }
-
-    invariant_violation('Unhandled type: %s', gettype($mixed) as string);
-  }
   // #endregion
 }
 
@@ -10485,12 +10550,14 @@ final class TranslationUnit {
   /**
    * @param $sourceOrder is keyed by NodeId (0..n-1).
    * @param $siblings is keyed by SiblingId (0..n-1).
+   * @param $distantParentOffsets only contains offsets that do not fit in Nodes.
    * @param $listSizes only contains the sizes of lists 255 and above.
    */
   public function __construct(
     private vec<Node> $sourceOrder,
     private vec<Node> $siblings,
     private dict<NodeId, int> $listSizes,
+    private dict<NodeId, int> $distantParentOffsets,
     private string $sourceText,
     private ParseContext $ctx,
   )[] {
@@ -10576,6 +10643,10 @@ final class TranslationUnit {
     return $this->siblings[sibling_id_to_int($sibling_id)];
   }
 
+  public function getDistantParentOffset(NodeId $node_id)[]: int {
+    return $this->distantParentOffsets[$node_id];
+  }
+
   public function getParseContext()[]: ParseContext {
     return $this->ctx;
   }
@@ -10607,10 +10678,11 @@ final class TranslationUnit {
 
   // #region Materialization
   const string VERSION = 'VERSION';
-  const int VERSION_NUMBER = 3;
+  const int VERSION_NUMBER = 4;
   const string SOURCE_ORDER = 'SOURCE_ORDER';
   const string SIBLINGS = 'SIBLINGS';
   const string LIST_SIZES = 'LIST_SIZES';
+  const string DISTANT_PARENT_OFFSETS = 'DISTANT_PARENT_OFFSETS';
   const string SOURCE_TEXT = 'SOURCE_TEXT';
   const string CONTEXT_ID = 'CONTEXT_ID';
 
@@ -10621,6 +10693,7 @@ final class TranslationUnit {
         static::SOURCE_ORDER => $this->sourceOrder,
         static::SIBLINGS => $this->siblings,
         static::LIST_SIZES => $this->listSizes,
+        static::DISTANT_PARENT_OFFSETS => $this->distantParentOffsets,
         static::SOURCE_TEXT => $this->sourceText,
         static::CONTEXT_ID => $this->ctx->getMaterializationHash(),
       ],
@@ -10645,7 +10718,7 @@ final class TranslationUnit {
     }
     enforce(
       $ctx->getMaterializationHash() === $raw[static::CONTEXT_ID],
-      'The Context and the Script do not belong together.',
+      () ==> 'The Context and the Script do not belong together.',
     );
 
     try {
@@ -10653,6 +10726,7 @@ final class TranslationUnit {
         $raw['SOURCE_ORDER'] |> as_vec_of_node($$),
         $raw['SIBLINGS'] |> as_vec_of_node($$),
         $raw['LIST_SIZES'] |> as_dict_of_node_id_to_int($$),
+        $raw['DISTANT_PARENT_OFFSETS'] |> as_dict_of_node_id_to_int($$),
         $raw['SOURCE_TEXT'] as string,
         $ctx,
       );
@@ -10683,23 +10757,13 @@ type SyntaxKind = Pha\SyntaxKind;
 namespace HTL\Pha\_Private;
 /** portable-hack-ast is MIT licensed, see /LICENSE. */
 
-use namespace HH\Lib\Str;
-use function vsprintf;
-
 /**
  * Think `invariant(...)`, but for `PhaException` instead.
- * Side note: `invariant()` only evaluates the `$format` and `$args`
- * arguments if `$assertion` is false.
- * If the evaluation is computationally expensive,
- * use `if (!$assertion) { ... }` instead.
+ * The message is formatted only when the assertion fails.
  */
-function enforce(
-  bool $assertion,
-  Str\SprintfFormatString $format,
-  mixed ...$args
-)[]: void {
+function enforce(bool $assertion, (function()[]: string) $message)[]: void {
   if (!$assertion) {
-    throw new PhaException(vsprintf($format, $args) as string);
+    throw new PhaException($message());
   }
 }
 
@@ -11563,18 +11627,22 @@ function create_translation_unit(
 )[]: TranslationUnit {
   enforce(
     Str\length($source_text) < FIELD_3_MASK_FOR_TRIVIA,
-    'Implementation limit: Source may not exceed %d (0x%x) bytes, got %d.',
-    FIELD_3_MASK_FOR_TRIVIA,
-    FIELD_3_MASK_FOR_TRIVIA,
-    Str\length($source_text),
+    () ==> Str\format(
+      'Implementation limit: Source may not exceed %d (0x%x) bytes, got %d.',
+      FIELD_3_MASK_FOR_TRIVIA,
+      FIELD_3_MASK_FOR_TRIVIA,
+      Str\length($source_text),
+    ),
   );
 
   enforce(
     C\count($intermediates) < FIELD_4_MASK,
-    'Implementation limit: Source may not exceed %d (0x%x) nodes, got %d.',
-    FIELD_4_MASK,
-    FIELD_4_MASK,
-    C\count($intermediates),
+    () ==> Str\format(
+      'Implementation limit: Source may not exceed %d (0x%x) nodes, got %d.',
+      FIELD_4_MASK,
+      FIELD_4_MASK,
+      C\count($intermediates),
+    ),
   );
 
   list($parent_ranges, $siblings_intermediates) =
@@ -11589,9 +11657,10 @@ function create_translation_unit(
   $byte_offset = 0;
   $nodes = vec[];
   $list_sizes = dict[];
+  $distant_parent_offsets = dict[];
   foreach ($source_order as $source_order_idx => $intermediate) {
     $range = idx($parent_ranges, $intermediate->getId(), tuple(0, 0));
-    $nodes[] = create_node(
+    $node = create_node(
       $intermediate,
       $source_order_idx,
       $id_to_source_idx[$intermediate->getParentId()],
@@ -11599,6 +11668,12 @@ function create_translation_unit(
       $ctx,
       inout $byte_offset,
     );
+
+    $nodes[] = $node;
+    if ($source_order_idx !== 0 && node_get_parent_offset($node) === 0) {
+      $distant_parent_offsets[node_get_id($node)] =
+        $source_order_idx - $id_to_source_idx[$intermediate->getParentId()];
+    }
 
     if ($intermediate->getGroup() === IntermediateGroup::LIST) {
       // + 1, because a range from x to x is of length 1, not 0.
@@ -11614,8 +11689,14 @@ function create_translation_unit(
     $x ==> $nodes[$id_to_source_idx[$x->getId()]],
   );
 
-  return
-    new TranslationUnit($nodes, $siblings, $list_sizes, $source_text, $ctx);
+  return new TranslationUnit(
+    $nodes,
+    $siblings,
+    $list_sizes,
+    $distant_parent_offsets,
+    $source_text,
+    $ctx,
+  );
 }
 
 ///// vendor/hershel-theodore-layton/portable-hack-ast/src/_Private/parsing/extract_ranges.hack /////
@@ -12565,9 +12646,11 @@ function list_get_items_of_children(
       $kind = node_get_kind($script, $list_item);
       _Private\enforce(
         $kind === KIND_LIST_ITEM,
-        '%s expected a list with list_items, but found a %s in the list.',
-        $function,
-        $kind,
+        () ==> Str\format(
+          '%s expected a list with list_items, but found a %s in the list.',
+          $function,
+          $kind,
+        ),
       );
 
       return node_get_first_childx($script, $list_item);
@@ -12612,11 +12695,14 @@ function node_get_child_at_offset(
     return node_get_first_child($script, $node);
   }
 
+  $function_name = __FUNCTION__;
   _Private\enforce(
     $offset > 0,
-    '%s expected a valid offset (0 or greater), got %d.',
-    __FUNCTION__,
-    $offset,
+    () ==> Str\format(
+      '%s expected a valid offset (0 or greater), got %d.',
+      $function_name,
+      $offset,
+    ),
   );
 
   if ($node === NIL) {
@@ -12650,8 +12736,9 @@ function node_get_child_at_offset(
         return $child_node;
       }
 
-      // slow path: Need to check with the list-sizes or syntax member counts
-      return $tu->syntaxGetChildCount($node) > $offset ? $child_node : NIL;
+      // Overflow offsets use the same parent index as node_get_parent().
+      return
+        node_get_parent($script, $child_node) === $node ? $child_node : NIL;
 
     case NodeElaboratedGroup::TOKEN:
       $child_node = node_get_id($node)
@@ -12673,26 +12760,9 @@ function node_get_child_at_offset(
         return NIL;
       }
 
-      // slow path: Cannot jump to child, must verify every intermediate node
-      // is a trivium, to ensure the trivium returned is a child of `$node`.
-      $parent_id = node_get_id($node);
-      $child_id = $parent_id;
-      $child = NIL;
-
-      for ($i = 0; $i <= $offset; ++$i) {
-        $child_id = _Private\node_id_add($child_id, 1);
-        $child = $tu->getNodeById($child_id);
-        if ($child === NIL) {
-          return NIL;
-        }
-
-        $child = _Private\cast_away_nil($child);
-
-        if (node_get_group($child) !== NodeGroup::TRIVIUM) {
-          return NIL;
-        }
-      }
-      return $child;
+      // The distant-parent index also distinguishes another token's trivia.
+      return
+        node_get_parent($script, $child_node) === $node ? $child_node : NIL;
 
     case NodeElaboratedGroup::TRIVIUM:
     case NodeElaboratedGroup::MISSING:
@@ -13119,23 +13189,11 @@ function node_get_parent(Script $script, Node $node)[]: Node {
       |> $tu->getNodeByIdx($$);
   }
 
-  // slow path: Cannot find my parent from bits, must find myself by selecting
-  // an ancestor each time. The last ancestor before me is my parent.
-  $source_order = node_get_source_order($node);
-  $next = SCRIPT_NODE;
-
-  do {
-    $parent = $next;
-    $children = node_get_children($script, $parent);
-
-    $i = C\count($children) - 1;
-    do {
-      $next = $children[$i];
-      --$i;
-    } while (node_get_source_order($next) > $source_order);
-  } while ($next !== $node);
-
-  return $parent;
+  return _Private\node_id_sub(
+    node_get_id($node),
+    $tu->getDistantParentOffset(node_get_id($node)),
+  )
+    |> $tu->getNodeByIdx($$);
 }
 
 /**
@@ -13270,24 +13328,27 @@ function patches_apply(Patches $patches)[]: string {
 function patches_combine_without_conflict_resolution(
   vec<Patches> $patches,
 )[]: Patches {
+  $function_name = __FUNCTION__;
   _Private\enforce(
     !C\is_empty($patches),
-    '%s expected Patches, but none were provided.',
-    __FUNCTION__,
+    () ==> Str\format(
+      '%s expected Patches, but none were provided.',
+      $function_name,
+    ),
   );
 
   $first = C\firstx($patches) |> _Private\patch_set_reveal($$);
-
-  $function_name = __FUNCTION__;
 
   return Vec\map($patches, $p ==> {
     $p = _Private\patch_set_reveal($p);
 
     _Private\enforce(
       $first->cayBeCombinedWith($p),
-      '%s expected that all Patches could be combined, '.
-      'but one of the Patches was created for a different Script.',
-      $function_name,
+      () ==> Str\format(
+        '%s expected that all Patches could be combined, '.
+        'but one of the Patches was created for a different Script.',
+        $function_name,
+      ),
     );
 
     return $p->getReplacements();
@@ -13559,72 +13620,3 @@ const NillableSyntax NIL = _Private\NIL;
 const NillableSyntax NIL_SYNTAX = _Private\NIL_SYNTAX;
 const NillableToken NIL_TOKEN = _Private\NIL_TOKEN;
 const NillableTrivium NIL_TRIVIUM = _Private\NIL_TRIVIUM;
-
-///// vendor/hershel-theodore-layton/pragma/src/pragma.hack /////
-namespace HTL\Pragma;
-/** pragma is MIT licensed, see /LICENSE. */
-
-/**
- * @package The `pragma(...)` directive and `<<Pragmas(...)>>`
- * attribute are a more structured way to communicate with source analyzers.
- * The typechecker looks for hh_fixme and hh_ignore_error directives.
- * HHAST looks for hhast_ignore_error, hhast_ignore_all, and hhast_fixme directives.
- *
- * I don't like the state of things, because nothing checks the comments.
- * It is unclear if a comment is a directive for something, a normal comment,
- * or worst of all, a dangling directive that is silently misinforming you.
- *
- * I am not going to change the typechecker to stop using comments for suppressions,
- * but userspace libraries are welcome to adopt this informal standard.
- *
- * There are two ways to invoke a pragma.
- *  - The `pragma('example_lib', 'strict_mode=1')` directive.
- *  - The `<<Pragmas(vec['one', 'ok=1'], vec['two', 'ok=false'])>>` attribute.
- *
- * The pragma directive accepts any number of arguments.
- * The 1st addresses a library, and the 2nd and subsequent are implementation-defined.
- * These take effect for the lines they are on and the next line.
- *
- * The attribute takes any number of vecs, each of which is a directive.
- * The scope is from attribute to closing curly brace if atop a class.
- * A file attribute `<<file: Pragmas(...)>>` affects the entire file.
- *
- * A library that uses pragmas is required to emit a diagnostic for pragmas
- * that start with the library name and that can not be parsed or are invalid.
- * This prevents broken directives and attributes from hanging around.
- *
- * You must use a canonical use statement for the pragma directive and attribute.
- * Using a Pragma namespace and using qualified names is not allowed.
- * `use namespace HTL\Pragma; ... Pragma\pragma(...) ... <<Pragma\Pragmas(...)>>`
- * Using `use function HTL\Pragma\pragma as not_pragma` is also not allowed.
- *
- * A PragmaMap is included in `hershel-theodore-layton/portable-hack-ast-extras`.
- * A checker for aimless pragmas (where the library is not known) is included in
- * `hershel-theodore-layton/portable-hack-ast-linters`.
- */
-use namespace HH;
-
-/**
- * @param ...$_args[0] The name of the library you are targeting.
- * @param ...$_args[1..] Arguments passed to the library.
- */
-function pragma(string ...$_args)[]: void {}
-
-/**
- * Apply a set of pragmas to an entire scope.
- * Each `vec[]` is parsed as its own `pragma(...)` directive.
- */
-final class Pragmas
-  implements
-    HH\ClassAttribute,
-    HH\EnumAttribute,
-    HH\EnumClassAttribute,
-    HH\FunctionAttribute,
-    HH\MethodAttribute,
-    HH\FileAttribute {
-  public vec<vec<string>> $values;
-
-  public function __construct(vec<string> ...$values)[] {
-    $this->values = vec($values);
-  }
-}
